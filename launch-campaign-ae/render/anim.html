@@ -1,0 +1,315 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;background:#000}canvas{display:block}</style></head>
+<body><canvas id="c" width="1920" height="1080"></canvas>
+<script>
+// Code port of launch-campaign-ae/build_launch_campaign.jsx (same timings, palette, layout).
+const W = 1920, H = 1080, DUR = 304 / 30;
+const COL = { accent: '#EE5A29', ink: '#15161B', black: '#0B0B0B', paper: '#F0EEEA', border: '#33343A',
+  soft: '#B9B9C2', mid: '#8A8A93', green: '#1F9D55', white: '#FFFFFF', inkDeep: '#1E1F26' };
+const F = (w, s) => `${w} ${s}px Inter, sans-serif`;
+
+// ---------- easing + keyframes ----------
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const E = {
+  ease: x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2,
+  out: x => 1 - Math.pow(1 - x, 4),
+  linear: x => x,
+};
+const lerp = (a, b, p) => Array.isArray(a) ? a.map((v, i) => v + (b[i] - v) * p) : a + (b - a) * p;
+function K(t, keys, mode = 'ease') {
+  if (t <= keys[0][0]) return keys[0][1];
+  for (let i = 0; i < keys.length - 1; i++) {
+    const [t0, v0] = keys[i], [t1, v1] = keys[i + 1];
+    if (t <= t1) return lerp(v0, v1, E[mode]((t - t0) / (t1 - t0)));
+  }
+  return keys[keys.length - 1][1];
+}
+function hexRgb(h) { h = h.replace('#', ''); return [0, 2, 4].map(i => parseInt(h.substr(i, 2), 16)); }
+function mixHex(a, b, p) { const A = hexRgb(a), B = hexRgb(b); return `rgb(${A.map((v, i) => Math.round(v + (B[i] - v) * p)).join(',')})`; }
+function rgba(h, a) { const [r, g, b] = hexRgb(h); return `rgba(${r},${g},${b},${a})`; }
+
+// ---------- drawing primitives ----------
+function rr(ctx, x, y, w, h, r) { r = Math.min(r, w / 2, h / 2); ctx.beginPath(); ctx.roundRect(x - w / 2, y - h / 2, w, h, r); }
+function card(ctx, w, h, r, fillA = 0.88) {
+  rr(ctx, 0, 0, w, h, r); ctx.fillStyle = rgba(COL.ink, fillA); ctx.fill();
+  ctx.lineWidth = 2; ctx.strokeStyle = COL.border; ctx.stroke();
+}
+function txt(ctx, s, x, y, font, col, align = 'center') {
+  ctx.font = font; ctx.fillStyle = col; ctx.textAlign = align; ctx.textBaseline = 'middle'; ctx.fillText(s, x, y);
+}
+function ring(ctx, x, y, d, pct) {
+  ctx.lineWidth = 5; ctx.strokeStyle = COL.border; ctx.beginPath(); ctx.arc(x, y, d / 2, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = COL.accent; ctx.beginPath(); ctx.arc(x, y, d / 2, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct / 100); ctx.stroke();
+}
+function bars(ctx, x, y, hs, w, gap) {
+  hs.forEach((h, i) => {
+    const bx = x + (i - (hs.length - 1) / 2) * (w + gap);
+    ctx.fillStyle = i === 0 ? COL.accent : COL.mid; rr(ctx, bx, y - h / 2, w, h, 4); ctx.fill();
+  });
+}
+function avatar(ctx, x, y, s, alpha = 1) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s); ctx.globalAlpha *= alpha;
+  ctx.fillStyle = rgba(COL.accent, .22); ctx.beginPath(); ctx.arc(0, 0, 125, 0, 7); ctx.fill();
+  ctx.lineWidth = 7; ctx.strokeStyle = COL.accent;
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(0, 0, 110, 0, 7); ctx.fill(); ctx.stroke();
+  rr(ctx, 0, 56, 128, 60, 30); ctx.fill(); ctx.stroke();
+  ctx.beginPath(); ctx.arc(0, -24, 35, 0, 7); ctx.stroke();
+  ctx.restore();
+}
+function arrow(ctx) {
+  const p = [[0, 0], [0, 46], [12, 35], [21, 54], [29, 50], [20, 32], [36, 32]];
+  ctx.beginPath(); p.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.closePath();
+  ctx.fillStyle = COL.accent; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#fff'; ctx.stroke();
+}
+function plane(ctx) {
+  const p = [[0, 0], [-44, 14], [-26, 20], [-20, 40]];
+  ctx.beginPath(); p.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.closePath();
+  ctx.fillStyle = COL.accent; ctx.fill();
+}
+function vgrad(ctx, y0, c0, y1, c1) {
+  const g = ctx.createLinearGradient(0, y0, 0, y1); g.addColorStop(0, c0); g.addColorStop(1, c1);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+}
+const layer = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; return c; };
+const L1 = layer(), L2 = layer(), L3 = layer(), L4 = layer(), TMP = layer();
+function withBlur(ctx, px, fn) {
+  if (px < 0.3) { fn(ctx); return; }
+  const t = TMP.getContext('2d'); t.setTransform(1, 0, 0, 1, 0, 0); t.clearRect(0, 0, W, H);
+  fn(t); ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.filter = `blur(${px}px)`; ctx.drawImage(TMP, 0, 0); ctx.restore();
+}
+
+// ---------- S1: button + dashboard cards (0–3.3) ----------
+const S1cards = [
+  { n: 'plat', x: 520, y: 70, w: 470, h: 170, t: 2.00, d: 1.0, far: 0 },
+  { n: 'camp', x: 1360, y: 140, w: 380, h: 230, t: 2.06, d: 1.0, far: 0 },
+  { n: 'spain', x: 1770, y: 180, w: 230, h: 84, t: 2.12, d: 1.4, far: 0 },
+  { n: 'aud', x: 190, y: 470, w: 370, h: 160, t: 2.18, d: 0.7, far: 1 },
+  { n: 'meta', x: 480, y: 910, w: 250, h: 220, t: 2.10, d: 1.3, far: 0 },
+  { n: 'reach', x: 1100, y: 960, w: 420, h: 290, t: 2.24, d: 1.0, far: 0 },
+  { n: 'usa', x: 1500, y: 820, w: 240, h: 60, t: 2.30, d: 0.8, far: 1 },
+  { n: 'prev', x: 1860, y: 480, w: 220, h: 260, t: 2.16, d: 0.7, far: 1 },
+  { n: 'goog', x: 1750, y: 960, w: 130, h: 130, t: 2.36, d: 1.2, far: 0 },
+];
+function cardContents(ctx, c) {
+  switch (c.n) {
+    case 'plat': bars(ctx, -60, 60, [110, 80, 95], 40, 70); txt(ctx, 'All Platforms', -60, 74, F(500, 18), COL.soft); break;
+    case 'camp': txt(ctx, 'Campaigns', -80, -80, F(600, 26), '#fff'); ring(ctx, 110, 20, 90, 70);
+      ctx.fillStyle = rgba(COL.accent, .8); rr(ctx, -95, 0, 150, 12, 6); ctx.fill();
+      ctx.fillStyle = rgba(COL.mid, .6); rr(ctx, -110, 30, 120, 10, 5); ctx.fill(); rr(ctx, -100, 56, 140, 10, 5); ctx.fill(); break;
+    case 'spain': txt(ctx, 'Spain ▾', 0, 0, F(500, 30), COL.soft); break;
+    case 'aud': txt(ctx, '800+ Target Audience', 0, -30, F(500, 22), COL.soft);
+      for (let i = 0; i < 3; i++) avatar(ctx, -130 + i * 34, 30, .16); break;
+    case 'meta': txt(ctx, 'Meta', 0, 0, F(700, 44), COL.accent); break;
+    case 'reach': txt(ctx, '103.1k', -40, -100, F(600, 28), '#fff');
+      for (let i = 0; i < 2; i++) avatar(ctx, -150 + i * 30, -100, .14);
+      ctx.fillStyle = rgba(COL.mid, .35); rr(ctx, -90, 30, 160, 150, 12); ctx.fill();
+      ctx.fillStyle = rgba(COL.accent, .7); rr(ctx, 80, -10, 140, 12, 6); ctx.fill();
+      ctx.fillStyle = rgba(COL.mid, .6); rr(ctx, 70, 20, 120, 10, 5); ctx.fill(); break;
+    case 'usa': txt(ctx, 'USA ▾', 0, 0, F(500, 22), COL.soft); break;
+    case 'prev': ctx.fillStyle = rgba(COL.mid, .35); rr(ctx, 0, 20, 170, 150, 12); ctx.fill();
+      for (let i = 0; i < 3; i++) avatar(ctx, -60 + i * 30, -90, .14); break;
+    case 'goog': txt(ctx, 'G', 0, 0, F(700, 48), COL.accent); break;
+  }
+}
+function drawS1(ctx, t) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.fillStyle = COL.black; ctx.fillRect(0, 0, W, H);
+  // glow
+  const ga = K(t, [[0.4, 0], [1.0, .8], [1.58, .8], [1.64, 1], [1.95, .8]]);
+  const gs = K(t, [[0.4, .55], [1.0, 1]], 'out');
+  ctx.save(); ctx.globalAlpha = ga; ctx.translate(960, 540); ctx.scale(1, 0.62);
+  const rg = ctx.createRadialGradient(0, 0, 0, 0, 0, 700 * gs);
+  rg.addColorStop(0, rgba(COL.accent, 1)); rg.addColorStop(0.35, rgba(COL.accent, .65)); rg.addColorStop(0.7, rgba(COL.accent, .15)); rg.addColorStop(1, rgba(COL.accent, 0));
+  ctx.fillStyle = rg; ctx.fillRect(-1000, -1000, 2000, 2000); ctx.restore();
+  // button
+  const [bw, bh] = K(t, [[0.45, [240, 240]], [0.95, [600, 120]]], 'out');
+  const br = K(t, [[0.45, 120], [0.95, 60]], 'out');
+  const bs = K(t, [[1.55, 1], [1.62, .95], [1.76, 1]]);
+  const sw = K(t, [[1.55, 3], [1.62, 7], [1.9, 3]]);
+  ctx.save(); ctx.globalAlpha = K(t, [[0.4, 0], [0.6, 1]]); ctx.translate(960, 540); ctx.scale(bs, bs);
+  ctx.shadowColor = rgba(COL.accent, .9); ctx.shadowBlur = 40;
+  rr(ctx, 0, 0, bw, bh, br); ctx.fillStyle = rgba(COL.ink, .92); ctx.fill();
+  ctx.shadowBlur = 0; ctx.lineWidth = sw; ctx.strokeStyle = COL.accent; ctx.stroke();
+  rr(ctx, 0, 0, bw - 10, bh - 10, br - 5); ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(255,255,255,.45)'; ctx.stroke();
+  ctx.globalAlpha *= K(t, [[0.9, 0], [1.1, 1]]); txt(ctx, 'Launch Campaign', 0, 2, F(500, 46), '#fff');
+  ctx.restore();
+  // cards
+  for (const c of S1cards) {
+    if (t < c.t) continue;
+    const dx = (c.x - 960) * .35, dy = (c.y - 540) * .35, drift = Math.max(0, t - c.t - .5) * .07 * c.d;
+    const [x, y] = K(t, [[c.t, [c.x + dx, c.y + dy]], [c.t + .5, [c.x, c.y]]], 'out');
+    const s = K(t, [[c.t, .7], [c.t + .5, 1]], 'out');
+    const a = K(t, [[c.t, 0], [c.t + .3, 1]]);
+    withBlur(ctx, c.far ? 3 : 0, g => {
+      g.save(); g.globalAlpha = a; g.translate(x + dx * drift, y + dy * drift); g.scale(s, s);
+      card(g, c.w, c.h, c.h < 100 ? c.h / 2 : 22); cardContents(g, c); g.restore();
+    });
+  }
+  // cursor
+  const cp = K(t, [[0.5, [1180, 720]], [1.0, [1070, 640]], [1.55, [1030, 575]], [1.75, [1030, 575]], [2.4, [1120, 700]]]);
+  ctx.save(); ctx.globalAlpha = K(t, [[0.45, 0], [0.6, 1]]); ctx.translate(cp[0], cp[1]); arrow(ctx); ctx.restore();
+  // paper plane
+  if (t > 2.2) {
+    const pp = K(t, [[2.2, [880, -60]], [2.9, [1010, 90]]], 'out');
+    ctx.save(); ctx.globalAlpha = K(t, [[2.2, 0], [2.35, 1]]); ctx.translate(pp[0], pp[1]); ctx.scale(1.4, 1.4); plane(ctx); ctx.restore();
+  }
+}
+
+// ---------- S2: leads (local 0–2.1) ----------
+const bub = [[140, 300, 55, 45, 10, 18], [330, 760, 85, 50, 6, 26], [420, 160, 35, 35, 12, 14], [610, 960, 60, 40, 8, 22],
+  [820, 120, 40, 40, 10, 16], [1110, 170, 38, 35, 12, 15], [1330, 760, 30, 45, 4, 20], [1480, 140, 45, 40, 10, 17],
+  [1620, 660, 70, 45, 6, 24], [1820, 330, 50, 40, 10, 19], [1880, 900, 90, 45, 8, 28], [230, 1010, 95, 40, 10, 30],
+  [960, 980, 30, 50, 3, 20], [1210, 980, 55, 35, 8, 22], [700, 260, 28, 40, 6, 14], [1700, 980, 40, 40, 6, 20]];
+const hero = [[620, 480, .9, .15], [1300, 480, .9, .25], [960, 440, 1.35, .05]];
+function lightBg(ctx) { vgrad(ctx, 360, COL.paper, 1080, COL.accent); }
+function drawS2(ctx, l) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.clearRect(0, 0, W, H); lightBg(ctx);
+  // soft horizon haze
+  ctx.save(); ctx.filter = 'blur(60px)'; ctx.fillStyle = 'rgba(255,255,255,.35)'; ctx.beginPath(); ctx.ellipse(960, 300, 1100, 160, 0, 0, 7); ctx.fill(); ctx.restore();
+  const a0 = K(l, [[0, 0], [0.4, 1]]);
+  bub.forEach((b, i) => {
+    const x = b[0] + Math.sin(l * 1.3 + i) * 6, y = b[1] - b[5] * l;
+    withBlur(ctx, b[4] / 2, g => { g.save(); g.globalAlpha = a0 * b[3] / 100; avatar(g, x, y, b[2] / 100); g.restore(); });
+  });
+  hero.forEach(h => {
+    if (l < h[3]) return;
+    const s = K(l, [[h[3], 0], [h[3] + .45, h[2]], [2.1, h[2] * 1.05]], 'out');
+    ctx.save(); ctx.shadowColor = rgba(COL.accent, .35); ctx.shadowBlur = 40; avatar(ctx, h[0], h[1] - 12 * l, s); ctx.restore();
+  });
+  if (l > .3) {
+    const pp = K(l, [[0.3, [260, 900]], [1.6, [1320, 780]]]);
+    ctx.save(); ctx.translate(pp[0], pp[1]); ctx.rotate(-70 * Math.PI / 180); ctx.scale(1.4, 1.4); plane(ctx); ctx.restore();
+  }
+}
+
+// ---------- S3: statement (local 0–2.25) ----------
+function drawS3(ctx, l) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.clearRect(0, 0, W, H); lightBg(ctx);
+  ctx.save(); ctx.filter = 'blur(60px)'; ctx.fillStyle = 'rgba(255,255,255,.35)'; ctx.beginPath(); ctx.ellipse(960, 300, 1100, 160, 0, 0, 7); ctx.fill(); ctx.restore();
+  if (l < .15) return;
+  let p = l < 1.5 ? K(l, [[0, [960, 860]], [0.5, [960, 600]]], 'out') : K(l, [[1.5, [960, 600]], [2.05, [960, 430]]]);
+  if (l >= .5 && l < 1.5) p = [960, 600 - 40 * (l - .5)];
+  const a = K(l, [[1.85, 1], [2.05, 0]]);
+  const full = 'Many Leads ≠ Many Clients';
+  const n = Math.max(0, Math.floor((l - .2) * 25)); const s = full.substr(0, n);
+  ctx.font = F(600, 76); const tw = ctx.measureText(s).width;
+  const w = Math.max(116, tw + 130), h = 116;
+  ctx.save(); ctx.globalAlpha = a; ctx.translate(p[0], p[1]);
+  ctx.save(); ctx.filter = 'blur(20px)'; rr(ctx, 0, 0, w + 60, h + 60, 88); ctx.fillStyle = rgba(COL.accent, .45); ctx.fill(); ctx.restore();
+  rr(ctx, 0, 0, w, h, 58); ctx.fillStyle = '#fff'; ctx.fill();
+  txt(ctx, s, 0, 3, F(600, 76), COL.ink);
+  ctx.restore();
+}
+
+// ---------- S4: CPL (local 0–3.233) ----------
+const hs = [0.05, 0.35, 0.55, 0.36, 0.30, 0.55, 0.62, 0.56, 0.86];
+const pts = hs.map((h, i) => [-450 + i * 900 / (hs.length - 1), 150 - h * 330]);
+function curve(ctx) { // Catmull-Rom through pts
+  ctx.moveTo(...pts[0]);
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(pts.length - 1, i + 2)];
+    ctx.bezierCurveTo(p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6, p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6, p2[0], p2[1]);
+  }
+}
+const side = [
+  { n: 'cpl', x: -700, y: 60, w: 420, h: 180, t: 1.6 },
+  { n: 'p67', x: -760, y: 380, w: 260, h: 110, t: 1.75 },
+  { n: 'aud', x: 760, y: -200, w: 280, h: 200, t: 1.7 },
+  { n: 'bar', x: 770, y: 300, w: 170, h: 170, t: 1.85 },
+];
+function drawS4(ctx, l) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.clearRect(0, 0, W, H); lightBg(ctx);
+  const da = K(l, [[1.35, 1], [1.65, 0]]);
+  if (da > 0) {
+    ctx.save(); ctx.globalAlpha = da;
+    const g = ctx.createRadialGradient(960, 200, 0, 960, 200, 1300); g.addColorStop(0, COL.inkDeep); g.addColorStop(1, COL.black);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); ctx.restore();
+  }
+  // rig
+  const rp = l < 1.4 ? K(l, [[0.6, [1000, 700]], [1.4, [960, 640]]], 'out') : K(l, [[1.4, [960, 640]], [3.233, [960, 620]]], 'out');
+  const rs = l < 1.4 ? K(l, [[0.6, 1.4], [1.4, 1.28]], 'out') : K(l, [[1.4, 1.28], [3.233, 1]], 'out');
+  ctx.save(); ctx.translate(rp[0], rp[1]); ctx.scale(rs, rs);
+  // card
+  const ca = K(l, [[1.35, 0], [1.6, 1]]), cs = K(l, [[1.35, 1.12], [1.7, 1]], 'out');
+  if (ca > 0) {
+    ctx.save(); ctx.globalAlpha = ca; ctx.translate(0, 10); ctx.scale(cs, cs);
+    rr(ctx, 0, 0, 1130, 620, 52); ctx.fillStyle = 'rgba(255,255,255,.55)'; ctx.fill();
+    ctx.shadowColor = rgba(COL.accent, .5); ctx.shadowBlur = 50;
+    rr(ctx, 0, 0, 1060, 550, 36); const cg = ctx.createLinearGradient(0, -275, 0, 275); cg.addColorStop(0, COL.ink); cg.addColorStop(1, '#2a1a14');
+    ctx.fillStyle = cg; ctx.fill(); ctx.shadowBlur = 0; ctx.lineWidth = 3; ctx.strokeStyle = rgba(COL.accent, .6); ctx.stroke();
+    txt(ctx, 'Generated Leads', -485, -225, F(500, 30), '#fff', 'left');
+    ctx.font = F(500, 30); const gw = ctx.measureText('Generated Leads').width;
+    ctx.fillStyle = COL.green; rr(ctx, -485 + gw + 24, -226, 26, 26, 5); ctx.fill(); txt(ctx, '▲', -485 + gw + 24, -227, F(700, 14), '#fff');
+    ctx.restore();
+  }
+  // chart
+  const prog = K(l, [[0.6, 0], [1.3, 1]]);
+  if (prog > 0) {
+    ctx.save(); ctx.translate(0, 50);
+    ctx.save(); ctx.beginPath(); ctx.rect(-460, -400, 920 * prog, 600); ctx.clip();
+    ctx.beginPath(); curve(ctx); ctx.lineTo(450, 160); ctx.lineTo(-450, 160); ctx.closePath();
+    const ag = ctx.createLinearGradient(0, -150, 0, 160); ag.addColorStop(0, rgba(COL.accent, .6)); ag.addColorStop(1, rgba(COL.accent, .05));
+    ctx.fillStyle = ag; ctx.fill();
+    ctx.beginPath(); curve(ctx); ctx.lineWidth = 6; ctx.lineCap = 'round'; ctx.strokeStyle = COL.accent; ctx.stroke();
+    ctx.restore();
+    const ds = K(l, [[1.25, 0], [1.45, 1]], 'out');
+    if (ds > 0) { const e = pts[pts.length - 1]; ctx.beginPath(); ctx.arc(e[0], e[1], 13 * ds, 0, 7); ctx.fillStyle = '#fff'; ctx.fill(); ctx.lineWidth = 6 * ds; ctx.strokeStyle = COL.accent; ctx.stroke(); }
+    ctx.restore();
+  }
+  // side cards
+  for (const s of side) {
+    if (l < s.t) continue;
+    const a = K(l, [[s.t, 0], [s.t + .35, 1]]), x = K(l, [[s.t, s.x * 1.12], [s.t + .5, s.x]], 'out');
+    ctx.save(); ctx.globalAlpha = a; ctx.translate(x, s.y);
+    card(ctx, s.w, s.h, s.n === 'p67' ? 55 : 24, .75);
+    if (s.n === 'cpl') { txt(ctx, 'CPLs', -150, -50, F(600, 26), '#fff'); ring(ctx, -160, 30, 56, 85); txt(ctx, '85%', -60, 30, F(500, 24), COL.soft); ring(ctx, 40, 30, 56, 60); txt(ctx, '$1,658', 140, 30, F(500, 24), COL.soft); }
+    if (s.n === 'p67') { for (let i = 0; i < 2; i++) avatar(ctx, -80 + i * 34, 0, .18); txt(ctx, '+67', 40, 0, F(600, 34), '#fff'); }
+    if (s.n === 'aud') { txt(ctx, '800+', 0, -40, F(600, 34), '#fff'); txt(ctx, 'Target Audience', 0, 10, F(500, 20), COL.soft); for (let i = 0; i < 4; i++) avatar(ctx, -60 + i * 34, 60, .16); }
+    if (s.n === 'bar') bars(ctx, 0, 50, [90, 60, 40], 30, 14);
+    ctx.restore();
+  }
+  ctx.restore();
+  // headline (3D swing approximated: rotateY -> horizontal squash, z -> perspective scale)
+  const hp = l < 1.35 ? K(l, [[0, [900, 560, 700]], [0.6, [960, 480, 0]]], 'out') : K(l, [[1.35, [960, 480, 0]], [1.7, [960, 150, 0]]]);
+  const ry = K(l, [[0, 38], [0.6, 0]], 'out') * Math.PI / 180;
+  const hs2 = K(l, [[1.35, 1], [1.7, .78]]);
+  const persp = 800 / (800 + hp[2]);
+  const col = mixHex(COL.white, COL.ink, K(l, [[1.4, 0], [1.65, 1]]));
+  const words = ['Marketing', 'celebrates', 'low', 'CPLs'];
+  const fonts = [F(600, 100), F(600, 100), F(600, 100), F(700, 100)];
+  ctx.save(); ctx.translate(hp[0], hp[1]); ctx.scale(persp * hs2 * Math.cos(ry), persp * hs2);
+  ctx.globalAlpha = K(l, [[0, 0], [0.2, 1]]);
+  const sp = 26; let total = 0; const ws = words.map((w, i) => { ctx.font = fonts[i]; const m = ctx.measureText(w).width; total += m; return m; }); total += sp * (words.length - 1);
+  let x = -total / 2; const reveal = K(l, [[0, 0], [0.55, 1]]) * words.length;
+  words.forEach((w, i) => { const wa = clamp(reveal - i); ctx.save(); ctx.globalAlpha *= wa; txt(ctx, w, x, 0, fonts[i], col, 'left'); ctx.restore(); x += ws[i] + sp; });
+  ctx.restore();
+}
+
+// ---------- composite ----------
+function rectMask(x0, x1) { return [x0, x1]; }
+window.renderFrame = function (T) {
+  const out = document.getElementById('c').getContext('2d');
+  out.setTransform(1, 0, 0, 1, 0, 0); out.globalAlpha = 1; out.filter = 'none';
+  out.fillStyle = COL.black; out.fillRect(0, 0, W, H);
+  if (T < 3.3) { drawS1(L1.getContext('2d'), T); out.drawImage(L1, 0, 0); }
+  if (T >= 4.8 && T < 7.05) { drawS3(L3.getContext('2d'), T - 4.8); out.drawImage(L3, 0, 0); }
+  if (T >= 3.0 && T < 5.1) {
+    drawS2(L2.getContext('2d'), T - 3.0);
+    const [x0, x1] = K(T, [[3.0, [930, 990]], [3.22, [-20, W + 20]]], 'out');
+    out.save(); out.beginPath(); out.rect(x0, 0, x1 - x0, H); out.clip();
+    out.globalAlpha = K(T, [[4.8, 1], [5.1, 0]]); const b = K(T, [[4.8, 0], [5.1, 15]]);
+    if (b > .3) out.filter = `blur(${b}px)`;
+    out.drawImage(L2, 0, 0); out.restore();
+  }
+  if (T >= 6.9) { drawS4(L4.getContext('2d'), T - 6.9); out.save(); out.globalAlpha = K(T, [[6.9, 0], [7.0, 1]]); out.drawImage(L4, 0, 0); out.restore(); }
+  if (T >= 2.85 && T < 3.27) {
+    const [sx, sy] = K(T, [[2.85, [.08, 1]], [2.95, [1, 1]], [3.02, [1, 1]], [3.22, [14, 1.4]]]);
+    out.save(); out.globalAlpha = K(T, [[2.85, 0], [2.9, 1], [3.1, 1], [3.25, 0]]); out.filter = 'blur(5px)';
+    out.translate(960, 600); out.scale(sx, sy);
+    out.beginPath(); out.moveTo(-130, -760); out.lineTo(130, -760); out.lineTo(0, 30); out.closePath(); out.fillStyle = rgba(COL.accent, .75); out.fill();
+    out.beginPath(); out.moveTo(-70, -760); out.lineTo(70, -760); out.lineTo(0, 0); out.closePath(); out.fillStyle = '#fff'; out.fill();
+    out.restore();
+  }
+};
+window.ready = Promise.all([F(500, 30), F(600, 30), F(700, 30)].map(f => document.fonts.load(f)));
+</script></body></html>
