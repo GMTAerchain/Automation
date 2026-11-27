@@ -28,5 +28,5 @@ Palette: `#EE5A29` accent, `#15161B` ink, `#0B0B0B` black, `#F0EEEA` paper, `#33
 - **Sound:** the original has no audio. Suggested cues: click at 1.6s, whoosh at 2.9s, soft pops at 3.1–3.5s, typing ticks at 5.0–6.0s.
 
 ## MP4 render (code version)
-`launch_campaign_aerchain.mp4` (1920×1080, 30fps, 10.13s, silent) is rendered from `render/anim.html`, a canvas port of the same timeline, because After Effects can't run in the cloud container. To re-render it:
+`launch_campaign_aerchain.mp4` (1920×1080, 30fps, 10.13s, silent) is rendered from `render/anim.html`. All of its motion was measured from the reference video frame by frame (`render/track*.py`) and replayed from those samples. The AE script still uses the earlier estimated timing, because After Effects can't run in the cloud container. To re-render it:
 `NODE_PATH=$(npm root -g) node render/render.js full out.mp4` (needs Playwright, Chromium, ffmpeg and the Inter font).
